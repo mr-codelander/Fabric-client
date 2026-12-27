@@ -40,7 +40,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p build
+          mkdir -p build/.minecraft
           curl -fsSL "${{ steps.versions.outputs.installer_url }}" -o build/fabric-installer.jar
           java -jar build/fabric-installer.jar client \
             -dir build/.minecraft \
