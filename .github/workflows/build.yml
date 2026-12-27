@@ -78,7 +78,7 @@ jobs:
 
           data = json.loads(json_file.read_text(encoding="utf-8"))
           jvm = data.setdefault("arguments", {}).setdefault("jvm", [])
-          arg = f"-Dfabric.modsFolder=${{game_directory}}/versions/{profile_id}/mods"
+          arg = "-Dfabric.modsFolder=$" + "{game_directory}/versions/" + profile_id + "/mods"
           if arg not in jvm:
               jvm.append(arg)
           json_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
