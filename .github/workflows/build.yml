@@ -1,0 +1,118 @@
+name: Build MW Fabric Client 1.17.1
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build.yml"
+      - "README.md"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y curl jq zip python3
+
+      - name: Resolve Fabric versions
+        id: versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          INSTALLER_URL="$(curl -fsSL https://meta.fabricmc.net/v2/versions/installer | jq -r '[.[] | select(.stable == true)][0].url')"
+          LOADER_VERSION="$(curl -fsSL https://meta.fabricmc.net/v2/versions/loader/1.17.1 | jq -r '[.[] | select(.loader.stable == true)][0].loader.version')"
+          test -n "$INSTALLER_URL"
+          test -n "$LOADER_VERSION"
+          echo "installer_url=$INSTALLER_URL" >> "$GITHUB_OUTPUT"
+          echo "loader_version=$LOADER_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Install Fabric client files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          curl -fsSL "${{ steps.versions.outputs.installer_url }}" -o build/fabric-installer.jar
+          java -jar build/fabric-installer.jar client \
+            -dir build/.minecraft \
+            -mcversion 1.17.1 \
+            -loader "${{ steps.versions.outputs.loader_version }}" \
+            -noprofile
+
+      - name: Configure dedicated mods directory
+        env:
+          LOADER_VERSION: ${{ steps.versions.outputs.loader_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, zipfile
+          from pathlib import Path
+
+          root = Path("build/.minecraft")
+          loader = os.environ["LOADER_VERSION"]
+          profiles = list((root / "versions").glob(f"fabric-loader-{loader}-1.17.1"))
+          if len(profiles) != 1:
+              raise SystemExit(f"Expected one Fabric profile for loader {loader}; found {profiles}")
+          profile_dir = profiles[0]
+          profile_id = profile_dir.name
+          json_file = profile_dir / f"{profile_id}.json"
+          loader_jar = root / "libraries/net/fabricmc/fabric-loader" / loader / f"fabric-loader-{loader}.jar"
+
+          if not json_file.is_file() or not loader_jar.is_file():
+              raise SystemExit("Fabric profile JSON or Loader JAR is missing.")
+
+          with zipfile.ZipFile(loader_jar) as jar:
+              supported = any(b"fabric.modsFolder" in jar.read(n) for n in jar.namelist() if n.endswith(".class"))
+          if not supported:
+              raise SystemExit(f"Fabric Loader {loader} does not support fabric.modsFolder.")
+
+          data = json.loads(json_file.read_text(encoding="utf-8"))
+          jvm = data.setdefault("arguments", {}).setdefault("jvm", [])
+          arg = f"-Dfabric.modsFolder=${{game_directory}}/versions/{profile_id}/mods"
+          if arg not in jvm:
+              jvm.append(arg)
+          json_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+          (profile_dir / "mods").mkdir(parents=True, exist_ok=True)
+          print(f"Dedicated mods folder: versions/{profile_id}/mods")
+          PY
+
+      - name: Package client
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > build/INSTALL.txt <<'EOF'
+          MW Fabric Client 1.17.1
+
+          1. Close TLauncher.
+          2. Extract the .minecraft folder from this archive.
+          3. Merge its contents into your existing .minecraft folder; do not delete existing files.
+          4. Select the generated Fabric 1.17.1 profile in TLauncher.
+          5. Keep Game Directory set to your normal .minecraft folder.
+          6. Put this profile's mods in .minecraft/versions/<profile-id>/mods.
+
+          Saves, resourcepacks, shaderpacks, config and screenshots remain in the normal
+          .minecraft directory. The profile is configured to use its dedicated mods folder.
+
+          TLauncher variable substitution may vary. Verify the launched JVM command line
+          contains the expected fabric.modsFolder path before adding mods.
+          EOF
+          cd build
+          zip -qr MW-Fabric-Client-1.17.1.zip .minecraft INSTALL.txt
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MW-Fabric-Client-1.17.1
+          path: build/MW-Fabric-Client-1.17.1.zip
+          if-no-files-found: error
+          retention-days: 30
